@@ -1,0 +1,144 @@
+version: '3.9'
+
+# ==========================================================
+# Docker Compose - Week 1: Baseline Prototype
+# Capstone B4 - CIMB Niaga Scalability
+#
+# Services yang jalan di Week 1:
+#   - PostgreSQL (primary, tanpa replica)
+#   - Go API (baseline, direct DB)
+#   - Prometheus (metrics collection)
+#   - Grafana (dashboard visualisasi)
+#
+# Services yang BELUM ada (akan ditambah di week berikutnya):
+#   - PgBouncer (Week 2)
+#   - Redis (Week 2)
+#   - PostgreSQL Read Replica (Week 2)
+#   - RabbitMQ (Week 3)
+# ==========================================================
+
+services:
+
+  # --------------------------------------------------------
+  # PostgreSQL Primary Database
+  # --------------------------------------------------------
+  postgres:
+    image: postgres:16-alpine
+    container_name: cimb_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: cimb_user
+      POSTGRES_PASSWORD: cimb_pass
+      POSTGRES_DB: cimb_db
+      # Tuning untuk performa (akan dioptimasi di Week 2)
+      POSTGRES_INITDB_ARGS: "--auth-host=md5"
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./migrations/001_initial_schema.sql:/docker-entrypoint-initdb.d/001_schema.sql
+      - ./migrations/002_seed_data.sql:/docker-entrypoint-initdb.d/002_seed.sql
+      - ./docker/postgres.conf:/etc/postgresql/postgresql.conf
+    command: >
+      postgres
+        -c config_file=/etc/postgresql/postgresql.conf
+        -c log_min_duration_statement=500
+        -c log_statement=none
+        -c shared_preload_libraries='pg_stat_statements'
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cimb_user -d cimb_db"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - cimb_network
+
+  # --------------------------------------------------------
+  # Go API - Baseline (direct DB, no cache, no queue)
+  # --------------------------------------------------------
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: cimb_api
+    restart: unless-stopped
+    environment:
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_USER: cimb_user
+      DB_PASSWORD: cimb_pass
+      DB_NAME: cimb_db
+      PORT: 8080
+      # Feature flags - semua OFF di Week 1 (baseline)
+      FEATURE_CACHE: "false"
+      FEATURE_QUEUE: "false"
+      FEATURE_RATE_LIMIT: "false"
+      FEATURE_CIRCUIT_BREAKER: "false"
+    ports:
+      - "8080:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - cimb_network
+    deploy:
+      resources:
+        limits:
+          cpus: '2'
+          memory: 512M
+
+  # --------------------------------------------------------
+  # Prometheus - Metrics Collection
+  # --------------------------------------------------------
+  prometheus:
+    image: prom/prometheus:v2.52.0
+    container_name: cimb_prometheus
+    restart: unless-stopped
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./docker/prometheus.yml:/etc/prometheus/prometheus.yml
+      - prometheus_data:/prometheus
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--storage.tsdb.retention.time=7d'
+      - '--web.enable-lifecycle'
+    networks:
+      - cimb_network
+
+  # --------------------------------------------------------
+  # Grafana - Dashboard Visualisasi
+  # --------------------------------------------------------
+  grafana:
+    image: grafana/grafana:10.4.0
+    container_name: cimb_grafana
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: cimb2024
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./docker/grafana/provisioning:/etc/grafana/provisioning
+    depends_on:
+      - prometheus
+    networks:
+      - cimb_network
+
+# --------------------------------------------------------
+# Volumes & Networks
+# --------------------------------------------------------
+volumes:
+  postgres_data:
+    driver: local
+  prometheus_data:
+    driver: local
+  grafana_data:
+    driver: local
+
+networks:
+  cimb_network:
+    driver: bridge
